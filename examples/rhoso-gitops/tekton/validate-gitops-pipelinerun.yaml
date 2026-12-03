@@ -1,0 +1,107 @@
+# Reference OpenShift Pipelines (Tekton) validation Pipeline for disconnected
+# clusters (Forgejo, self-hosted GitLab, or standalone bare-Git servers).
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: validate-rhoso-gitops-proposal
+  namespace: rhoso-ci
+spec:
+  params:
+    - name: repo-url
+      type: string
+    - name: base-branch
+      type: string
+      default: main
+    - name: proposal-branch
+      type: string
+    - name: ci-tools-image
+      type: string
+      default: registry.corp.local/platform/rhoso-gitops-ci:latest
+  workspaces:
+    - name: source
+  tasks:
+    - name: validate-proposal
+      workspaces:
+        - name: source
+          workspace: source
+      taskSpec:
+        params:
+          - name: repo-url
+          - name: base-branch
+          - name: proposal-branch
+          - name: ci-tools-image
+        workspaces:
+          - name: source
+        steps:
+          - name: clone-and-validate
+            image: $(params.ci-tools-image)
+            securityContext:
+              allowPrivilegeEscalation: false
+              runAsNonRoot: true
+              capabilities:
+                drop: ["ALL"]
+              seccompProfile:
+                type: RuntimeDefault
+            script: |
+              #!/usr/bin/env bash
+              set -euo pipefail
+              cd "$(workspaces.source.path)"
+              git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c submodule.recurse=false \
+                clone --branch "$(params.base-branch)" "$(params.repo-url)" repo
+              cd repo
+              git -c core.hooksPath=/dev/null fetch origin "$(params.proposal-branch)"
+              git checkout FETCH_HEAD
+
+              if [[ "$(params.proposal-branch)" == ai-proposed/* ]]; then
+                while IFS= read -r file; do
+                  [[ -z "$file" ]] && continue
+                  case "$file" in
+                    clusters/*/controlplane/version/openstack-version.yaml|\
+                    clusters/*/dataplane/deployments/*.yaml)
+                      ;;
+                    *)
+                      echo "POLICY DENY: ai-proposed/* may not modify '$file'" >&2
+                      exit 1
+                      ;;
+                  esac
+                done < <(git diff --name-only "origin/$(params.base-branch)...HEAD")
+              fi
+
+              mkdir -p /tmp/rendered
+              for dir in clusters/*/controlplane/version clusters/*/dataplane/deployments; do
+                out="/tmp/rendered/$(echo "$dir" | tr '/' '_').yaml"
+                kustomize build "$dir" > "$out"
+                if [[ -s "$out" ]]; then
+                  kubeconform -strict -ignore-missing-schemas -summary "$out"
+                  conftest test -p policies/ "$out"
+                fi
+              done
+              gitleaks detect --source . --no-banner --redact --log-opts "origin/$(params.base-branch)..HEAD"
+      params:
+        - name: repo-url
+          value: $(params.repo-url)
+        - name: base-branch
+          value: $(params.base-branch)
+        - name: proposal-branch
+          value: $(params.proposal-branch)
+        - name: ci-tools-image
+          value: $(params.ci-tools-image)
+---
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  generateName: validate-rhoso-gitops-
+  namespace: rhoso-ci
+spec:
+  pipelineRef:
+    name: validate-rhoso-gitops-proposal
+  params:
+    - name: repo-url
+      value: https://git.corp.local/rhoso/gitops-prod.git
+    - name: base-branch
+      value: main
+    - name: proposal-branch
+      value: ai-proposed/version-prod-0-0-2-a1b2c3
+  workspaces:
+    - name: source
+      emptyDir: {}

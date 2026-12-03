@@ -1,0 +1,33 @@
+apiVersion: dataplane.openstack.org/v1beta1
+kind: OpenStackDataPlaneNodeSet
+metadata:
+  name: openstack-edpm-rack1
+  namespace: openstack
+spec:
+  baremetalSetTemplate:
+    bmhLabelSelector:
+      app: openstack
+  env:
+    - name: ANSIBLE_FORCE_COLOR
+      value: "True"
+  nodes:
+    edpm-compute-0:
+      hostName: edpm-compute-0
+  nodeTemplate:
+    ansibleSSHPrivateKeySecret: dataplane-ansible-ssh-private-key-secret
+  services:
+    - bootstrap
+    - download-cache
+    - configure-network
+    - validate-network
+    - install-os
+    - configure-os
+    - ssh-known-hosts
+    - run-os
+    - reboot-os
+    - install-certs
+    - ovn
+    - neutron-metadata
+    - libvirt
+    - nova
+    - telemetry

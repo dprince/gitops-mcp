@@ -1,0 +1,54 @@
+stages:
+  - validate
+
+variables:
+  GIT_DEPTH: "0"
+
+validate-gitops-mr:
+  stage: validate
+  # Replace with an internal air-gapped CI image pre-baked with git, kustomize,
+  # kubeconform, conftest, and gitleaks.
+  image: registry.corp.local/platform/rhoso-gitops-ci:latest
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+  script:
+    - set -euo pipefail
+    - git fetch origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+    - BASE_REF="origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+    - |
+      if [[ "$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME" == ai-proposed/* ]]; then
+        CHANGED_FILES=$(git diff --name-only "$BASE_REF"...HEAD)
+        while IFS= read -r file; do
+          [[ -z "$file" ]] && continue
+          case "$file" in
+            clusters/*/controlplane/version/openstack-version.yaml|\
+            clusters/*/dataplane/deployments/*.yaml)
+              ;;
+            *)
+              echo "POLICY DENY: ai-proposed/* MR may not modify '$file'" >&2
+              exit 1
+              ;;
+          esac
+        done <<< "$CHANGED_FILES"
+
+        for sha in $(git rev-list "$BASE_REF"..HEAD); do
+          msg=$(git show -s --format=%B "$sha")
+          for trailer in "Proposed-By-Assistant:" "Assistant-ServiceAccount:" "Workflow-Tool:" "Correlation-Id:"; do
+            if ! grep -q "^${trailer}" <<< "$msg"; then
+              echo "POLICY DENY: commit $sha missing required trailer '${trailer}'" >&2
+              exit 1
+            fi
+          done
+        done
+      fi
+    - mkdir -p /tmp/rendered
+    - |
+      for dir in clusters/*/controlplane/version clusters/*/dataplane/deployments; do
+        out="/tmp/rendered/$(echo "$dir" | tr '/' '_').yaml"
+        kustomize build "$dir" > "$out"
+        if [[ -s "$out" ]]; then
+          kubeconform -strict -ignore-missing-schemas -summary "$out"
+          conftest test -p policies/ "$out"
+        fi
+      done
+    - gitleaks detect --source . --no-banner --redact --log-opts "$BASE_REF..HEAD"

@@ -1,0 +1,8 @@
+# Managed by GitOps (Argo CD app: rhoso-prod-ctlplane-version)
+apiVersion: core.openstack.org/v1beta1
+kind: OpenStackVersion
+metadata:
+  name: openstack-version
+  namespace: openstack
+spec:
+  targetVersion: "0.0.1"

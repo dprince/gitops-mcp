@@ -1,0 +1,8 @@
+.git
+.github
+bin
+build.sh
+docs
+examples
+*.md
+coverage.out

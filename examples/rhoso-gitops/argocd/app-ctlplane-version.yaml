@@ -1,0 +1,35 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: rhoso-prod-ctlplane-version
+  namespace: argocd
+spec:
+  project: rhoso-prod-updates
+  source:
+    repoURL: https://github.com/example-org/rhoso-gitops.git
+    # Always pin to a verified 40-character hexadecimal Git commit SHA merged on
+    # the protected base branch. Never point production updates at floating HEAD/main.
+    targetRevision: "0000000000000000000000000000000000000000"
+    path: clusters/prod/controlplane/version
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: openstack
+  # Intentionally NO syncPolicy.automated block: human administrators promote
+  # explicitly via:
+  #   argocd app diff rhoso-prod-ctlplane-version --revision <MERGED_SHA>
+  #   argocd app set  rhoso-prod-ctlplane-version --revision <MERGED_SHA>
+  #   argocd app sync rhoso-prod-ctlplane-version --revision <MERGED_SHA>
+  #
+  # App-of-Apps Pattern 1 note: if a parent App-of-Apps manages this Application
+  # manifest, add the following ignoreDifferences entry on the PARENT Application
+  # so the parent does not revert CLI-pinned targetRevision values:
+  #   ignoreDifferences:
+  #     - group: argoproj.io
+  #       kind: Application
+  #       jsonPointers:
+  #         - /spec/source/targetRevision
+  syncPolicy:
+    syncOptions:
+      - Prune=false
+      - ServerSideApply=true
+      - Validate=true

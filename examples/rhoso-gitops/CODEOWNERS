@@ -1,0 +1,18 @@
+# Governance, CI, policies, hooks, and Argo CD apps require Security + Platform admins.
+* @example-org/rhoso-platform-admins
+/.github/ @example-org/rhoso-security-admins @example-org/rhoso-platform-admins
+/.gitlab-ci.yml @example-org/rhoso-security-admins @example-org/rhoso-platform-admins
+/CODEOWNERS @example-org/rhoso-security-admins
+/argocd/ @example-org/rhoso-security-admins @example-org/rhoso-platform-admins
+/policies/ @example-org/rhoso-security-admins
+/hooks/ @example-org/rhoso-security-admins
+/tekton/ @example-org/rhoso-security-admins @example-org/rhoso-platform-admins
+
+# Custom OpenStackDataPlaneService CRs are privileged execution templates (C2);
+# never bot-writable and always require security + platform review.
+/clusters/*/dataplane/services/ @example-org/rhoso-security-admins @example-org/rhoso-platform-admins
+/clusters/*/dataplane/nodesets/ @example-org/rhoso-platform-admins
+
+# Bot-proposable minor-update directories still require human approval before merge.
+/clusters/*/controlplane/version/ @example-org/rhoso-platform-admins
+/clusters/*/dataplane/deployments/ @example-org/rhoso-platform-admins

@@ -1,0 +1,76 @@
+# Example administrator-owned policy for openstack-gitops-mcp.
+#
+# gitops-mcp loads and strictly validates this file at startup (unknown fields
+# fail closed). It configures one or more GitOps overlay repositories the agent
+# may check out (read-only snapshots pinned to the actively-deployed revision)
+# and propose policy-gated, signed patches against.
+
+repositories:
+  # Control-plane overlay (OpenStackVersion), hosted on GitHub.
+  prod-controlplane:
+    forge: github
+    repoURL: https://github.com/example-org/rhoso-gitops.git
+    apiURL: https://api.github.com
+    owner: example-org
+    name: rhoso-gitops
+    baseBranch: main
+    branchPrefix: ai-proposed/
+    maxOpenProposals: 3
+    requireSignedCommits: true
+    # Optional hint so the agent knows which Argo CD Application to query for
+    # status.sync.revision (the commit SHA it passes to gitops_checkout).
+    argoApp: rhoso-prod-ctlplane-version
+    # Read scope: what the checkout snapshot archive may expose.
+    allowedPaths:
+      - clusters/prod/controlplane/**
+    # Write scope: the Semantic Diff Gate for submitted patches.
+    editProfile:
+      allowedPaths:
+        - clusters/prod/controlplane/version/*.yaml
+      allowedGVKs:
+        - core.openstack.org/v1beta1/OpenStackVersion
+      allowedFieldPaths:
+        - /spec/targetVersion
+        - /metadata/annotations/*
+      deniedFieldPaths:
+        - /metadata/annotations/argocd.argoproj.io~1sync-options
+      allowFileCreation: false
+      allowFileDeletion: false
+      maxFiles: 2
+
+  # Data-plane overlay (OpenStackDataPlaneDeployment), on a standalone bare-Git
+  # server using the two-repository proposal-mirror isolation pattern.
+  prod-dataplane:
+    forge: standalone
+    repoURL: ssh://git@git.internal.corp/srv/git/rhoso-gitops.git
+    proposalRepoURL: ssh://git@git.internal.corp/srv/git/rhoso-gitops-proposals.git
+    sshKnownHostsFile: /etc/gitops-mcp/ssh/known_hosts
+    requireSignedCommits: true
+    argoApp: rhoso-prod-dataplane-deployments
+    allowedPaths:
+      - clusters/prod/dataplane/**
+    editProfile:
+      allowedPaths:
+        - clusters/prod/dataplane/deployments/*.yaml
+      allowedGVKs:
+        - dataplane.openstack.org/v1beta1/OpenStackDataPlaneDeployment
+        - kustomize.config.k8s.io/v1beta1/Kustomization
+      allowedFieldPaths:
+        - /spec/nodeSets/*
+        - /spec/servicesOverride/*
+        - /resources/*
+      allowFileCreation: true
+      allowFileDeletion: false
+      maxFiles: 4
+
+auth:
+  # MUST equal the OpenStackAssistant mcpServers[].audience value.
+  tokenReviewAudience: openstack-gitops-mcp.rhoso-gitops
+  allowedServiceAccounts:
+    - system:serviceaccount:openstack:openstackassistant-upgrade
+
+limits:
+  maxDiffBytes: 8192
+  maxRationaleChars: 2000
+  maxArchiveBytes: 1048576
+  requestsPerMinutePerSA: 10

@@ -1,0 +1,37 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: rhoso-prod-updates
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  description: >-
+    Scoped Argo CD project for RHOSO production minor updates. Restricts
+    syncable resources strictly to OpenStackVersion and
+    OpenStackDataPlaneDeployment in the openstack namespace.
+  sourceRepos:
+    - https://github.com/example-org/rhoso-gitops.git
+  destinations:
+    - namespace: openstack
+      server: https://kubernetes.default.svc
+  clusterResourceWhitelist: []
+  namespaceResourceWhitelist:
+    - group: core.openstack.org
+      kind: OpenStackVersion
+    - group: dataplane.openstack.org
+      kind: OpenStackDataPlaneDeployment
+  # Optional defense in depth: uncomment and configure trusted human merge
+  # signing GPG key IDs (argocd gpg add --from <pubkey>) so Argo CD refuses
+  # to sync commits not signed by an authorized platform administrator.
+  # signatureKeys:
+  #   - keyID: 0123456789ABCDEF
+  roles:
+    - name: rhoso-release-admin
+      description: Human release administrators permitted to diff, set revision, and sync
+      policies:
+        - p, proj:rhoso-prod-updates:rhoso-release-admin, applications, get, rhoso-prod-updates/*, allow
+        - p, proj:rhoso-prod-updates:rhoso-release-admin, applications, sync, rhoso-prod-updates/*, allow
+        - p, proj:rhoso-prod-updates:rhoso-release-admin, applications, update, rhoso-prod-updates/*, allow
+      groups:
+        - rhoso-platform-admins

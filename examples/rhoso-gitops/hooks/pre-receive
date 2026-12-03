@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# Hardened server-side Git pre-receive hook for standalone bare-Git servers.
+#
+# Enforces defense-in-depth controls for openstack-gitops-mcp bot pushes:
+#   1. Restricts bot pushes strictly to refs/heads/ai-proposed/[A-Za-z0-9._/-]+
+#      (blocks refs/heads/main, refs/tags/*, and branch deletions).
+#   2. Verifies SSH commit signatures against GITOPS_ALLOWED_SIGNERS_FILE (if set).
+#   3. Verifies every bot commit carries required provenance trailers.
+#   4. Rejects any bot commit modifying files outside allowed RHOSO minor-update paths.
+#   5. Rejects C2 privileged Ansible fields in added lines.
+#
+# Environment variables (configure in SSH forced-command, gitolite, or HTTP wrapper):
+#   GITOPS_PUSH_ACTOR           - Actor identity ("bot" or "admin"). Defaults to "bot" (fail-closed).
+#   GITOPS_BASE_BRANCH          - Protected base branch (default: "main").
+#   GITOPS_ALLOWED_SIGNERS_FILE - Path to ssh allowed_signers file for bot signature verification.
+#
+set -euo pipefail
+
+ACTOR="${GITOPS_PUSH_ACTOR:-bot}"
+BASE_BRANCH="${GITOPS_BASE_BRANCH:-main}"
+ALLOWED_SIGNERS="${GITOPS_ALLOWED_SIGNERS_FILE:-}"
+ZERO_SHA="0000000000000000000000000000000000000000"
+
+check_allowed_bot_path() {
+  local p="$1"
+  case "$p" in
+    clusters/*/controlplane/version/openstack-version.yaml|\
+    clusters/*/dataplane/deployments/*.yaml)
+      return 0
+      ;;
+    *)
+      echo "POLICY REJECT: bot push may not modify path '$p'" >&2
+      return 1
+      ;;
+  esac
+}
+
+validate_bot_commits() {
+  local oldrev="$1"
+  local newrev="$2"
+  local range
+
+  if [[ "$oldrev" == "$ZERO_SHA" ]]; then
+    if git rev-parse --verify "refs/heads/${BASE_BRANCH}" >/dev/null 2>&1; then
+      range="refs/heads/${BASE_BRANCH}..${newrev}"
+    else
+      range="${newrev}"
+    fi
+  else
+    range="${oldrev}..${newrev}"
+  fi
+
+  local commits
+  commits="$(git rev-list "$range")"
+  if [[ -z "$commits" ]]; then
+    echo "POLICY REJECT: empty push contains no new commits" >&2
+    return 1
+  fi
+
+  for sha in $commits; do
+    # 1. Verify SSH commit signature when allowed_signers file is configured.
+    if [[ -n "$ALLOWED_SIGNERS" ]]; then
+      if ! git -c "gpg.ssh.allowedSignersFile=${ALLOWED_SIGNERS}" verify-commit "$sha" >/dev/null 2>&1; then
+        echo "POLICY REJECT: commit ${sha} failed SSH signature verification against ${ALLOWED_SIGNERS}" >&2
+        return 1
+      fi
+    fi
+
+    # 2. Verify required provenance trailers.
+    local msg
+    msg="$(git show -s --format=%B "$sha")"
+    for trailer in "Proposed-By-Assistant:" "Assistant-ServiceAccount:" "Workflow-Tool:" "Correlation-Id:"; do
+      if ! grep -q "^${trailer}" <<< "$msg"; then
+        echo "POLICY REJECT: commit ${sha} missing required provenance trailer '${trailer}'" >&2
+        return 1
+      fi
+    done
+
+    # 3. Verify changed file paths strictly match allowed minor-update paths.
+    local changed
+    changed="$(git diff-tree --no-commit-id --name-only -r --root "$sha")"
+    while IFS= read -r file; do
+      [[ -z "$file" ]] && continue
+      check_allowed_bot_path "$file" || return 1
+    done <<< "$changed"
+
+    # 4. Reject forbidden C2 Ansible fields in added lines.
+    if git show --format= --unified=0 "$sha" | grep -E '^\+[[:space:]]*(ansibleExtraVars|ansibleTags|ansibleSkipTags|ansibleEEEnvConfigMapName|ansibleJobNodeSelector|ansibleLimit):' >/dev/null; then
+      echo "POLICY REJECT: commit ${sha} introduces forbidden C2 Ansible execution field" >&2
+      return 1
+    fi
+  done
+}
+
+while read -r oldrev newrev refname; do
+  if [[ "$ACTOR" == "admin" ]]; then
+    continue
+  fi
+
+  # Bot identity: NEVER allow deletion, tags, or non-proposal branches.
+  if [[ "$newrev" == "$ZERO_SHA" ]]; then
+    echo "POLICY REJECT: bot identity may not delete ref '${refname}'" >&2
+    exit 1
+  fi
+
+  if [[ ! "$refname" =~ ^refs/heads/ai-proposed/[A-Za-z0-9._/-]+$ ]] || [[ "$refname" == *".."* ]]; then
+    echo "POLICY REJECT: bot identity may only push to refs/heads/ai-proposed/* (got '${refname}')" >&2
+    exit 1
+  fi
+
+  validate_bot_commits "$oldrev" "$newrev" || exit 1
+done
+
+exit 0

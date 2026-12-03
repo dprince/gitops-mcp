@@ -1,0 +1,24 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: rhoso-prod-dataplane-deployments
+  namespace: argocd
+spec:
+  project: rhoso-prod-updates
+  source:
+    repoURL: https://github.com/example-org/rhoso-gitops.git
+    # Always pin to a verified 40-character hexadecimal Git commit SHA merged on
+    # the protected base branch.
+    targetRevision: "0000000000000000000000000000000000000000"
+    path: clusters/prod/dataplane/deployments
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: openstack
+  # Intentionally NO syncPolicy.automated block and Prune=false so historical
+  # immutable OpenStackDataPlaneDeployment objects and their AnsibleEE Jobs are
+  # never pruned or re-triggered unexpectedly.
+  syncPolicy:
+    syncOptions:
+      - Prune=false
+      - ServerSideApply=true
+      - Validate=true
