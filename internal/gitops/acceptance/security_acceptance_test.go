@@ -258,9 +258,16 @@ func invokeTool(t *testing.T, h http.Handler, token, tool string, args map[strin
 		"params": map[string]any{
 			"name":      tool,
 			"arguments": json.RawMessage(rawArgs),
+			"_meta": map[string]any{
+				"io.modelcontextprotocol/protocolVersion":    mcp.ProtocolVersion,
+				"io.modelcontextprotocol/clientCapabilities": map[string]any{},
+			},
 		},
 	})
 	req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewReader(payload))
+	req.Header.Set("MCP-Protocol-Version", mcp.ProtocolVersion)
+	req.Header.Set("Mcp-Method", "tools/call")
+	req.Header.Set("Mcp-Name", tool)
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}

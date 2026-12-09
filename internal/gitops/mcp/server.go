@@ -46,9 +46,23 @@ import (
 )
 
 const (
-	ServerName      = "openstack-gitops-mcp"
-	ServerVersion   = "0.3.0"
-	ProtocolVersion = "2025-03-26"
+	ServerName    = "openstack-gitops-mcp"
+	ServerVersion = "0.3.0"
+
+	// ProtocolVersion is the only MCP specification revision this server
+	// speaks: stateless, with the protocol version and client capabilities
+	// carried in every request's _meta. The handshake-based revisions
+	// (initialize, 2025-11-25 and earlier) are deliberately not supported.
+	ProtocolVersion = "2026-07-28"
+
+	// Reserved _meta keys (MCP 2026-07-28).
+	metaProtocolVersion    = "io.modelcontextprotocol/protocolVersion"
+	metaClientCapabilities = "io.modelcontextprotocol/clientCapabilities"
+	metaServerInfo         = "io.modelcontextprotocol/serverInfo"
+
+	// MCP-defined JSON-RPC error codes (MCP 2026-07-28).
+	errCodeHeaderMismatch             = -32020
+	errCodeUnsupportedProtocolVersion = -32022
 
 	maxRequestBodyBytes = 1 << 20 // 1 MiB
 
@@ -104,6 +118,14 @@ type jsonRPCResponse struct {
 type jsonRPCError struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
+	Data    any    `json:"data,omitempty"`
+}
+
+// requestMeta is the subset of params used for protocol negotiation.
+type requestMeta struct {
+	ProtocolVersion string         `json:"protocolVersion"` // initialize (rejected)
+	Name            string         `json:"name"`            // tools/call
+	Meta            map[string]any `json:"_meta"`
 }
 
 type toolDefinition struct {
@@ -138,13 +160,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	switch r.Method {
-	case http.MethodDelete:
-		w.WriteHeader(http.StatusNoContent)
-		return
-	case http.MethodPost:
-	default:
-		w.Header().Set("Allow", "POST, DELETE")
+	// No GET stream and no protocol-level sessions (so nothing to DELETE).
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
@@ -177,20 +195,36 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	reqID := decodeID(req.ID)
 	start := time.Now()
 
+	var meta requestMeta
+	if len(req.Params) > 0 {
+		if err := json.Unmarshal(req.Params, &meta); err != nil {
+			writeRPCError(w, reqID, -32602, "params must be an object", http.StatusBadRequest)
+			return
+		}
+	}
+
+	if req.Method == "initialize" {
+		// Handshake-based (pre-2026-07-28) client: tell it what we speak.
+		writeUnsupportedVersion(w, reqID, meta.ProtocolVersion)
+		return
+	}
+	if !validateRequest(w, r, reqID, req.Method, &meta) {
+		return
+	}
+	reply := func(result map[string]any) {
+		result["resultType"] = "complete"
+		result["_meta"] = map[string]any{metaServerInfo: serverInfo()}
+		writeRPCResult(w, reqID, result)
+	}
+
 	switch req.Method {
-	case "initialize":
-		writeRPCResult(w, reqID, map[string]any{
-			"protocolVersion": ProtocolVersion,
+	case "server/discover":
+		reply(map[string]any{
+			"supportedVersions": []string{ProtocolVersion},
 			"capabilities": map[string]any{
-				"tools": map[string]any{"listChanged": false},
-			},
-			"serverInfo": map[string]any{
-				"name":    ServerName,
-				"version": ServerVersion,
+				"tools": map[string]any{},
 			},
 		})
-	case "ping":
-		writeRPCResult(w, reqID, map[string]any{})
 	case "tools/list":
 		s.AuditLog.Log(audit.Event{
 			CorrelationID: corrID,
@@ -199,7 +233,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Decision:      "allow",
 			DurationMS:    time.Since(start).Milliseconds(),
 		})
-		writeRPCResult(w, reqID, map[string]any{
+		reply(map[string]any{
 			"tools": s.toolDefinitions(),
 		})
 	case "tools/call":
@@ -215,10 +249,95 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		auditEv.Tool = params.Name
 		auditEv.DurationMS = time.Since(start).Milliseconds()
 		s.AuditLog.Log(auditEv)
-		writeRPCResult(w, reqID, res)
+		out := map[string]any{"content": res.Content}
+		if res.StructuredContent != nil {
+			out["structuredContent"] = res.StructuredContent
+		}
+		if res.IsError {
+			out["isError"] = true
+		}
+		reply(out)
 	default:
-		writeRPCError(w, reqID, -32601, fmt.Sprintf("method %q not found", req.Method), http.StatusOK)
+		// Unknown methods are 404 + -32601 so clients can tell us apart
+		// from a legacy HTTP+SSE endpoint.
+		writeRPCError(w, reqID, -32601, fmt.Sprintf("method %q not found", req.Method), http.StatusNotFound)
 	}
+}
+
+func serverInfo() map[string]any {
+	return map[string]any{"name": ServerName, "version": ServerVersion}
+}
+
+// validateRequest enforces the MCP 2026-07-28 per-request metadata and
+// Streamable HTTP header/body consistency rules. Every request must carry
+// them; there is no header-less or handshake-based fallback. It writes an
+// error response and returns false if the request must be rejected.
+func validateRequest(w http.ResponseWriter, r *http.Request, id any, method string, meta *requestMeta) bool {
+	headerVer := r.Header.Get("MCP-Protocol-Version")
+	metaVer, _ := meta.Meta[metaProtocolVersion].(string)
+
+	if metaVer == "" {
+		writeRPCError(w, id, -32602, "missing required _meta field "+metaProtocolVersion, http.StatusBadRequest)
+		return false
+	}
+	if headerVer == "" {
+		writeRPCError(w, id, errCodeHeaderMismatch, "Header mismatch: missing required MCP-Protocol-Version header", http.StatusBadRequest)
+		return false
+	}
+	if headerVer != metaVer {
+		writeRPCError(w, id, errCodeHeaderMismatch, fmt.Sprintf("Header mismatch: MCP-Protocol-Version header value %q does not match body value %q", headerVer, metaVer), http.StatusBadRequest)
+		return false
+	}
+	if metaVer != ProtocolVersion {
+		writeUnsupportedVersion(w, id, metaVer)
+		return false
+	}
+	if _, has := meta.Meta[metaClientCapabilities].(map[string]any); !has {
+		writeRPCError(w, id, -32602, "missing required _meta field "+metaClientCapabilities, http.StatusBadRequest)
+		return false
+	}
+	if hm := r.Header.Get("Mcp-Method"); hm != method {
+		writeRPCError(w, id, errCodeHeaderMismatch, fmt.Sprintf("Header mismatch: Mcp-Method header value %q does not match body value %q", hm, method), http.StatusBadRequest)
+		return false
+	}
+	if method == "tools/call" {
+		hn, err := decodeHeaderValue(r.Header.Get("Mcp-Name"))
+		if err != nil || hn != meta.Name {
+			writeRPCError(w, id, errCodeHeaderMismatch, fmt.Sprintf("Header mismatch: Mcp-Name header value %q does not match body value %q", r.Header.Get("Mcp-Name"), meta.Name), http.StatusBadRequest)
+			return false
+		}
+	}
+	return true
+}
+
+// decodeHeaderValue decodes the MCP "=?base64?...?=" header sentinel.
+func decodeHeaderValue(v string) (string, error) {
+	const prefix, suffix = "=?base64?", "?="
+	if len(v) >= len(prefix)+len(suffix) && strings.HasPrefix(v, prefix) && strings.HasSuffix(v, suffix) {
+		b, err := base64.StdEncoding.DecodeString(v[len(prefix) : len(v)-len(suffix)])
+		if err != nil {
+			return "", err
+		}
+		return string(b), nil
+	}
+	return v, nil
+}
+
+func writeUnsupportedVersion(w http.ResponseWriter, id any, requested string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusBadRequest)
+	_ = json.NewEncoder(w).Encode(jsonRPCResponse{
+		JSONRPC: "2.0",
+		ID:      id,
+		Error: &jsonRPCError{
+			Code:    errCodeUnsupportedProtocolVersion,
+			Message: "Unsupported protocol version",
+			Data: map[string]any{
+				"supported": []string{ProtocolVersion},
+				"requested": requested,
+			},
+		},
+	})
 }
 
 func (s *Server) toolDefinitions() []toolDefinition {

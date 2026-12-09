@@ -145,10 +145,17 @@ func callMCPTool(t *testing.T, handler http.Handler, token, toolName string, arg
 		"params": map[string]any{
 			"name":      toolName,
 			"arguments": json.RawMessage(argsJSON),
+			"_meta": map[string]any{
+				"io.modelcontextprotocol/protocolVersion":    ProtocolVersion,
+				"io.modelcontextprotocol/clientCapabilities": map[string]any{},
+			},
 		},
 	}
 	body, _ := json.Marshal(rpcReq)
 	req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewReader(body))
+	req.Header.Set("MCP-Protocol-Version", ProtocolVersion)
+	req.Header.Set("Mcp-Method", "tools/call")
+	req.Header.Set("Mcp-Name", toolName)
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
@@ -277,8 +284,11 @@ func TestListOverlaysCheckoutSubmitWorkflow(t *testing.T) {
 	}
 
 	// 1. tools/list returns the 4 generic tools.
-	listReq := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	listReq := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(modernBody("tools/list", "")))
 	listReq.Header.Set("Authorization", "Bearer "+tok)
+	for k, v := range modernHeaders("tools/list") {
+		listReq.Header.Set(k, v)
+	}
 	listRec := httptest.NewRecorder()
 	handler.ServeHTTP(listRec, listReq)
 	for _, name := range []string{ToolListOverlays, ToolCheckout, ToolSubmitPatches, ToolProposalStatus} {

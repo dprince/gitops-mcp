@@ -887,8 +887,16 @@ func TestProxyEndToEndWithGitOpsMCPServer(t *testing.T) {
 		ClientKeyFile:  cliKeyFile,
 	})
 
-	rpcReq := `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`
-	resp, err := http.Post(proxyURL+"/mcp", "application/json", strings.NewReader(rpcReq))
+	// The proxy must forward the MCP 2026-07-28 headers the server validates.
+	rpcReq := `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"` + mcp.ProtocolVersion + `","io.modelcontextprotocol/clientCapabilities":{}}}}`
+	listReq, err := http.NewRequest(http.MethodPost, proxyURL+"/mcp", strings.NewReader(rpcReq))
+	if err != nil {
+		t.Fatal(err)
+	}
+	listReq.Header.Set("Content-Type", "application/json")
+	listReq.Header.Set("MCP-Protocol-Version", mcp.ProtocolVersion)
+	listReq.Header.Set("Mcp-Method", "tools/list")
+	resp, err := http.DefaultClient.Do(listReq)
 	if err != nil {
 		t.Fatalf("MCP tools/list through proxy failed: %v", err)
 	}
