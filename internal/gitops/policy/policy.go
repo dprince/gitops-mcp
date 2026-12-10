@@ -62,6 +62,10 @@ type RepositoryOverlay struct {
 	// ArgoApp is an optional discovery hint naming the Argo CD Application that
 	// deploys this overlay, so the agent knows which revision to pin to. Metadata only.
 	ArgoApp string `yaml:"argoApp,omitempty"`
+	// Description is optional free-text guidance shown to the agent by
+	// gitops_list_overlays (what the overlay deploys and which changes belong
+	// in it). Metadata only; it grants no authority.
+	Description string `yaml:"description,omitempty"`
 	// EditProfile is the mandatory Semantic Diff Gate governing what the agent may
 	// change when submitting a patch (write scope).
 	EditProfile *PatchProfile `yaml:"editProfile"`

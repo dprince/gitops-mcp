@@ -283,3 +283,30 @@ auth:
 		t.Fatalf("unexpected staging forgeTokenFile: %q", p.Repositories["staging"].ForgeTokenFile)
 	}
 }
+
+func TestParseDescription(t *testing.T) {
+	const y = `
+repositories:
+  r1:
+    forge: github
+    repoURL: https://github.com/o/r.git
+    description: Control plane overlay for prod.
+    allowedPaths: [clusters/prod/**]
+    editProfile:
+      allowedPaths: [clusters/prod/**]
+      allowedGVKs: [core.openstack.org/v1beta1/OpenStackVersion]
+      allowedFieldPaths: [/spec/targetVersion]
+auth:
+  tokenReviewAudience: aud
+  allowedServiceAccounts:
+    - system:serviceaccount:openstack:openstackassistant-upgrade
+`
+	p, err := Parse([]byte(y))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	ov := p.Repositories["r1"]
+	if ov.Description != "Control plane overlay for prod." {
+		t.Fatalf("description = %q", ov.Description)
+	}
+}

@@ -122,6 +122,12 @@ limits:
 - `auth.tokenReviewAudience` and at least one `auth.allowedServiceAccounts` entry are mandatory; at least one overlay must be defined.
 - `gitops_checkout` additionally requires the supplied `deployedCommitSha` to be a real commit that is an ancestor of the overlay's protected base branch (off-branch revisions are refused).
 
+### Kustomize Patches
+
+- **JSON6902 patch files** (a YAML/JSON sequence of `op`/`path` operations) are accepted when at least one `kustomization.yaml` in the patched tree references them from `patches` or `patchesJson6902`. The patch's GVK comes from that entry's `target`: `kind` is required, and `group`/`version` must also match if they're given. It must resolve to an `allowedGVKs` entry. Only added, modified or removed operations are checked. Each one's `path` (and `from` for `move`) is checked against the field allow/deny lists, and map values are expanded to their leaf pointers.
+- **Inline patches** (`patch:` bodies in a Kustomization's `patches`/`patchesJson6902`, and inline `patchesStrategicMerge` entries) are checked the same way against their target, on top of the `/patches` change itself. Strategic-merge `$` directives (`$patch`, `$retainKeys`, …) are rejected.
+- A change is denied when a denied field lies beneath it (for example, replacing or removing `/spec` while `/spec/ansibleExtraVars` is denied).
+
 ## CLI Reference
 
 ### `gitops-mcp`

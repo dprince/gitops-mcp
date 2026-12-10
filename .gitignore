@@ -2,3 +2,7 @@ bin/
 *.test
 coverage.out
 .DS_Store
+
+# Locally built binaries
+/mcp-auth-proxy
+/gitops-mcp

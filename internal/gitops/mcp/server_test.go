@@ -225,6 +225,7 @@ func newTestServer(t *testing.T, bareDir string) (http.Handler, *bytes.Buffer) {
 			AuthorEmail:      "gitops-mcp@openstack.local",
 		},
 		ArgoApp:      "rhoso-prod-ctlplane",
+		Description:  "Prod control plane version overlay.",
 		AllowedPaths: []string{"clusters/prod/**"},
 		EditProfile: &policy.PatchProfile{
 			AllowedPaths:      []string{"clusters/prod/**"},
@@ -301,6 +302,24 @@ func TestListOverlaysCheckoutSubmitWorkflow(t *testing.T) {
 	_, listRes := callMCPTool(t, handler, tok, ToolListOverlays, nil)
 	if listRes.IsError || !strings.Contains(listRes.Content[0].Text, "rhoso-prod-ctlplane") {
 		t.Fatalf("list_overlays unexpected: %+v", listRes)
+	}
+	// ...and its description and write scope (editProfile).
+	var listPayload struct {
+		Overlays []struct {
+			Description string `json:"description"`
+			EditProfile struct {
+				AllowedGVKs       []string `json:"allowedGVKs"`
+				AllowedFieldPaths []string `json:"allowedFieldPaths"`
+			} `json:"editProfile"`
+		} `json:"overlays"`
+	}
+	if err := json.Unmarshal([]byte(listRes.Content[0].Text), &listPayload); err != nil || len(listPayload.Overlays) != 1 {
+		t.Fatalf("decoding list_overlays: %v: %s", err, listRes.Content[0].Text)
+	}
+	if got := listPayload.Overlays[0]; got.Description != "Prod control plane version overlay." ||
+		len(got.EditProfile.AllowedFieldPaths) != 1 || got.EditProfile.AllowedFieldPaths[0] != "/spec/targetVersion" ||
+		len(got.EditProfile.AllowedGVKs) != 1 {
+		t.Fatalf("list_overlays missing description/editProfile: %+v", got)
 	}
 
 	// 3. checkout at a bogus SHA is rejected per-overlay.

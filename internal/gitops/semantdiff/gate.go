@@ -249,6 +249,22 @@ func ApplyAndEvaluate(ctx context.Context, repoDir, unifiedDiff string, touchedF
 			return nil, err
 		}
 
+		// Kustomize JSON6902 patch files are a sequence of operations rather
+		// than a resource; evaluate their operations against the target GVK.
+		if afterDoc, err := decodeSingleYAML(afterRaw); err == nil {
+			if _, isSeq := afterDoc.([]any); isSeq {
+				changes, err := evaluateJSON6902File(repoDir, rel, beforeBytes[rel], afterDoc, prof)
+				if err != nil {
+					return nil, err
+				}
+				if err := checkFieldChanges(rel, changes, prof); err != nil {
+					return nil, err
+				}
+				allChanges = append(allChanges, changes...)
+				continue
+			}
+		}
+
 		afterObj, afterGVK, err := decodeKubernetesYAML(afterRaw)
 		if err != nil {
 			return nil, fmt.Errorf("patched file %s invalid Kubernetes YAML: %w", rel, err)
@@ -285,21 +301,45 @@ func ApplyAndEvaluate(ctx context.Context, repoDir, unifiedDiff string, touchedF
 		if len(changes) == 0 {
 			return nil, fmt.Errorf("patch produced no structural YAML changes in %s", rel)
 		}
-		for _, ch := range changes {
-			if matchesAnyPointer(ch.Pointer, hardcodedDeniedPointers) {
-				return nil, fmt.Errorf("semantic diff gate denied C2 privileged field %s in %s", ch.Pointer, rel)
-			}
-			if matchesAnyPointer(ch.Pointer, prof.DeniedFieldPaths) {
-				return nil, fmt.Errorf("semantic diff gate denied field %s in %s", ch.Pointer, rel)
-			}
-			if !matchesAnyPointer(ch.Pointer, prof.AllowedFieldPaths) {
-				return nil, fmt.Errorf("field %s in %s is not permitted by profile allowedFieldPaths %v", ch.Pointer, rel, prof.AllowedFieldPaths)
-			}
+		if err := checkFieldChanges(rel, changes, prof); err != nil {
+			return nil, err
 		}
 		allChanges = append(allChanges, changes...)
+
+		// Inline patch bodies inside a Kustomization are themselves field
+		// mutations of their targets and must pass the same policy.
+		if afterGVK == KustomizationGVK {
+			inline, err := evaluateInlineKustomizePatches(rel, beforeObj, afterObj, prof)
+			if err != nil {
+				return nil, err
+			}
+			if err := checkFieldChanges(rel, inline, prof); err != nil {
+				return nil, err
+			}
+			allChanges = append(allChanges, inline...)
+		}
 	}
 
 	return allChanges, nil
+}
+
+// checkFieldChanges enforces the hardcoded C2 denylist, the profile denylist,
+// and the profile allowlist on each change. A change is also denied when a
+// denied field lies beneath it, since replacing or removing a parent mutates
+// its children.
+func checkFieldChanges(rel string, changes []FieldChange, prof *policy.PatchProfile) error {
+	for _, ch := range changes {
+		if matchesAnyPointer(ch.Pointer, hardcodedDeniedPointers) || deniedBeneath(ch.Pointer, hardcodedDeniedPointers) {
+			return fmt.Errorf("semantic diff gate denied C2 privileged field %s in %s", ch.Pointer, rel)
+		}
+		if matchesAnyPointer(ch.Pointer, prof.DeniedFieldPaths) || deniedBeneath(ch.Pointer, prof.DeniedFieldPaths) {
+			return fmt.Errorf("semantic diff gate denied field %s in %s", ch.Pointer, rel)
+		}
+		if !matchesAnyPointer(ch.Pointer, prof.AllowedFieldPaths) {
+			return fmt.Errorf("field %s in %s is not permitted by profile allowedFieldPaths %v", ch.Pointer, rel, prof.AllowedFieldPaths)
+		}
+	}
+	return nil
 }
 
 func runGitApply(ctx context.Context, repoDir, unifiedDiff string, checkOnly bool) error {

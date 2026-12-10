@@ -224,6 +224,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"capabilities": map[string]any{
 				"tools": map[string]any{},
 			},
+			// ttlMs and cacheScope are required in a discover result;
+			// clients (e.g. rmcp) reject a result that omits them. Do not
+			// let clients or intermediaries cache it: it is answered
+			// per authenticated caller.
+			"ttlMs":      0,
+			"cacheScope": "private",
 		})
 	case "tools/list":
 		s.AuditLog.Log(audit.Event{
@@ -344,7 +350,7 @@ func (s *Server) toolDefinitions() []toolDefinition {
 	return []toolDefinition{
 		{
 			Name:        ToolListOverlays,
-			Description: "List the configured GitOps overlay repositories the agent may work with, including repoURL, baseBranch, the paths it may read/patch, and (if known) the Argo CD Application name that deploys each overlay so the agent can query its actively-deployed revision.",
+			Description: "List the configured GitOps overlay repositories the agent may work with, including repoURL, baseBranch, an optional description of what each overlay is for, the paths it may read (allowedPaths), the write scope enforced on submission (editProfile: paths, GVKs, field paths, file limits), and (if known) the Argo CD Application name that deploys each overlay so the agent can query its actively-deployed revision.",
 			InputSchema: map[string]any{
 				"type":                 "object",
 				"additionalProperties": false,
@@ -459,6 +465,8 @@ func (s *Server) handleListOverlays() (toolCallResult, audit.Event) {
 			"allowedPaths":     rt.Pol.AllowedPaths,
 			"argoApp":          rt.Pol.ArgoApp,
 			"maxOpenProposals": rt.Pol.MaxOpenProposals,
+			"description":      rt.Pol.Description,
+			"editProfile":      editProfileSummary(rt.Pol.EditProfile),
 		})
 	}
 	return okToolResult(map[string]any{
@@ -468,10 +476,27 @@ func (s *Server) handleListOverlays() (toolCallResult, audit.Event) {
 		"workflow": []string{
 			"1. For each overlay, query its Argo CD Application (argoApp) for status.sync.revision.",
 			"2. Call gitops_checkout with {id, deployedCommitSha} per overlay, then run each returned downloadCommand in your shell; it downloads, extracts and creates a local git baseline in ./<id>.",
-			"3. Edit files locally and 'git diff' to produce a minimal unified diff per overlay.",
+			"3. Edit files locally, staying within the overlay's editProfile (paths, GVKs, field paths), and 'git diff' to produce a minimal unified diff per overlay. Read any AGENTS.md in the snapshot first.",
 			"4. Call gitops_submit_patches with {id, baseCommitSha, unifiedDiff, rationale} per overlay.",
 		},
 	}), audit.Event{Decision: "allow"}
+}
+
+// editProfileSummary exposes the write scope (Semantic Diff Gate) so the agent
+// can plan edits that will pass instead of discovering limits by rejection.
+func editProfileSummary(p *policy.PatchProfile) map[string]any {
+	if p == nil {
+		return nil
+	}
+	return map[string]any{
+		"allowedPaths":      p.AllowedPaths,
+		"allowedGVKs":       p.AllowedGVKs,
+		"allowedFieldPaths": p.AllowedFieldPaths,
+		"deniedFieldPaths":  p.DeniedFieldPaths,
+		"allowFileCreation": p.AllowFileCreation,
+		"allowFileDeletion": p.AllowFileDeletion,
+		"maxFiles":          p.MaxFiles,
+	}
 }
 
 func (s *Server) handleCheckout(ctx context.Context, rawArgs json.RawMessage) (toolCallResult, audit.Event) {

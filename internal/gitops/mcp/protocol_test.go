@@ -108,6 +108,13 @@ func TestModernProtocol(t *testing.T) {
 	if len(sv) != 1 || sv[0] != ProtocolVersion {
 		t.Errorf("supportedVersions = %v", sv)
 	}
+	// Required by DiscoverResult (rmcp fails to parse the result without them).
+	if ttl, ok := r.Result["ttlMs"].(float64); !ok || ttl != 0 {
+		t.Errorf("discover ttlMs = %v, want 0", r.Result["ttlMs"])
+	}
+	if r.Result["cacheScope"] != "private" {
+		t.Errorf("discover cacheScope = %v, want private", r.Result["cacheScope"])
+	}
 	meta, _ := r.Result["_meta"].(map[string]any)
 	if si, _ := meta[metaServerInfo].(map[string]any); si["name"] != ServerName {
 		t.Errorf("serverInfo missing from _meta: %v", r.Result["_meta"])
